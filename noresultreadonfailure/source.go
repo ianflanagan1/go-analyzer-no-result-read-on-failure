@@ -38,28 +38,48 @@ func indexSource(files []*ast.File) source {
 func (s source) add(n ast.Node) {
 	switch n := n.(type) {
 	case *ast.AssignStmt:
-		if len(n.Lhs) > 1 && len(n.Rhs) == 1 {
-			s.Assigned[operationPos(n.Rhs[0])] = n.Lhs
-		}
+		s.addAssigned(n.Lhs, n.Rhs)
 	case *ast.ValueSpec:
-		if len(n.Names) > 1 && len(n.Values) == 1 {
-			lhs := make([]ast.Expr, 0, len(n.Names))
-			for _, name := range n.Names {
-				lhs = append(lhs, name)
-			}
-			s.Assigned[operationPos(n.Values[0])] = lhs
-		}
+		s.addAssigned(expressions(n.Names), n.Values)
 	case *ast.ReturnStmt:
-		if len(n.Results) == 1 {
-			if call, ok := ast.Unparen(n.Results[0]).(*ast.CallExpr); ok {
-				s.Returned[call.Lparen] = true
-			}
+		if call, ok := returnedCall(n); ok {
+			s.Returned[call.Lparen] = true
 		}
 	case ast.Expr:
 		if description := describe(n); description != "" {
 			s.Described[operationPos(n)] = description
 		}
 	}
+}
+
+// addAssigned records lhs as what the results of rhs are assigned or declared
+// to, where rhs is one operation that gives several.
+func (s source) addAssigned(lhs []ast.Expr, rhs []ast.Expr) {
+	if len(lhs) > 1 && len(rhs) == 1 {
+		s.Assigned[operationPos(rhs[0])] = lhs
+	}
+}
+
+// expressions returns names as the expressions they are.
+func expressions(names []*ast.Ident) []ast.Expr {
+	out := make([]ast.Expr, 0, len(names))
+	for _, name := range names {
+		out = append(out, name)
+	}
+	return out
+}
+
+// returnedCall returns the call that is the whole of ret's results, as in
+// return f(), if one is.
+func returnedCall(ret *ast.ReturnStmt) (*ast.CallExpr, bool) {
+	if len(ret.Results) != 1 {
+		return nil, false
+	}
+	call, ok := ast.Unparen(ret.Results[0]).(*ast.CallExpr)
+	if !ok {
+		return nil, false
+	}
+	return call, true
 }
 
 // operationPos returns the position go/ssa gives the instruction for e.

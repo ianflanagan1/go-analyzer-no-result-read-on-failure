@@ -36,18 +36,34 @@ type edge struct {
 // operation may have failed, one for each position and message.
 func diagnostics(fns []*ssa.Function, src source) []analysis.Diagnostic {
 	var out []analysis.Diagnostic
-	seen := map[string]bool{}
 	for _, fn := range fns {
-		for _, b := range fn.Blocks {
-			for i, instr := range b.Instrs {
-				for _, d := range diagnosticsAt(instr, i, src) {
-					key := fmt.Sprint(d.Pos, d.Message)
-					if !seen[key] {
-						seen[key] = true
-						out = append(out, d)
-					}
-				}
-			}
+		out = append(out, diagnosticsIn(fn, src)...)
+	}
+	return withoutRepeats(out)
+}
+
+// diagnosticsIn returns the reports for the guarded results of every
+// operation in fn that may fail, repeats included.
+func diagnosticsIn(fn *ssa.Function, src source) []analysis.Diagnostic {
+	var out []analysis.Diagnostic
+	for _, b := range fn.Blocks {
+		for i, instr := range b.Instrs {
+			out = append(out, diagnosticsAt(instr, i, src)...)
+		}
+	}
+	return out
+}
+
+// withoutRepeats returns the first of the reports at each position with each
+// message, in order.
+func withoutRepeats(reports []analysis.Diagnostic) []analysis.Diagnostic {
+	var out []analysis.Diagnostic
+	seen := map[string]bool{}
+	for _, d := range reports {
+		key := fmt.Sprint(d.Pos, d.Message)
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, d)
 		}
 	}
 	return out
@@ -122,7 +138,7 @@ func extracts(v ssa.Value) map[int]*ssa.Extract {
 	return out
 }
 
-func newFailure(instr ssa.Instruction, index int, isError bool, described, statusName string, returned bool, status *ssa.Extract) failure {
+func newFailure(instr ssa.Instruction, index int, isError bool, described string, statusName string, returned bool, status *ssa.Extract) failure {
 	success := successEdges(statusValues(status), isError)
 	return failure{
 		Block:      instr.Block(),
@@ -181,14 +197,20 @@ func statusValues(status *ssa.Extract) []ssa.Value {
 		if !ok || store.Val != status {
 			continue
 		}
-		alloc, ok := store.Addr.(*ssa.Alloc)
-		if !ok {
-			continue
+		if alloc, ok := store.Addr.(*ssa.Alloc); ok {
+			out = append(out, loadsSeeing(store, alloc)...)
 		}
-		for _, instr := range reachedFrom(store, allSuccessors) {
-			if load, ok := instr.(*ssa.UnOp); ok && load.Op == token.MUL && load.X == alloc {
-				out = append(out, load)
-			}
+	}
+	return out
+}
+
+// loadsSeeing returns the loads of the local variable alloc that see the
+// value store puts in it.
+func loadsSeeing(store *ssa.Store, alloc *ssa.Alloc) []ssa.Value {
+	var out []ssa.Value
+	for _, instr := range reachedFrom(store, allSuccessors) {
+		if load, ok := instr.(*ssa.UnOp); ok && load.Op == token.MUL && load.X == alloc {
+			out = append(out, load)
 		}
 	}
 	return out
@@ -368,10 +390,7 @@ func (f failure) valueReads(x ssa.Value, name string, seenPhis map[*ssa.Phi]bool
 		switch r := r.(type) {
 		case *ssa.DebugRef:
 		case *ssa.Phi:
-			if !seenPhis[r] && f.flowsOnFailure(x, r) {
-				seenPhis[r] = true
-				out = append(out, f.valueReads(r, name, seenPhis)...)
-			}
+			out = append(out, f.phiReads(x, r, name, seenPhis)...)
 		case *ssa.Store:
 			out = append(out, f.storeReads(x, r, name)...)
 		default:
@@ -381,6 +400,17 @@ func (f failure) valueReads(x ssa.Value, name string, seenPhis map[*ssa.Phi]bool
 		}
 	}
 	return out
+}
+
+// phiReads returns the reports for the reads of phi, where x flows into it on
+// a path where the operation may have failed and it isn't in seenPhis, the
+// phis already followed, to which it adds phi.
+func (f failure) phiReads(x ssa.Value, phi *ssa.Phi, name string, seenPhis map[*ssa.Phi]bool) []analysis.Diagnostic {
+	if seenPhis[phi] || !f.flowsOnFailure(x, phi) {
+		return nil
+	}
+	seenPhis[phi] = true
+	return f.valueReads(phi, name, seenPhis)
 }
 
 // storeReads returns the reports for a store of x: for a store to a local
@@ -418,7 +448,7 @@ func (f failure) flowsOnFailure(x ssa.Value, phi *ssa.Phi) bool {
 	return false
 }
 
-func (f failure) edgeMayHaveFailed(from, to *ssa.BasicBlock) bool {
+func (f failure) edgeMayHaveFailed(from *ssa.BasicBlock, to *ssa.BasicBlock) bool {
 	if from != f.Block && !f.Reached[from] {
 		return false
 	}
@@ -479,16 +509,23 @@ func variableReaders(alloc *ssa.Alloc) map[ssa.Instruction]bool {
 				out[r] = true
 			}
 		case *ssa.MakeClosure:
-			if closureReads(r, alloc) {
-				for _, use := range referrers(r) {
-					out[use] = true
-				}
+			for _, use := range closureUses(r, alloc) {
+				out[use] = true
 			}
 		default:
 			out[r] = true
 		}
 	}
 	return out
+}
+
+// closureUses returns the instructions that use the closure mc makes, if it
+// reads the variable alloc.
+func closureUses(mc *ssa.MakeClosure, alloc *ssa.Alloc) []ssa.Instruction {
+	if !closureReads(mc, alloc) {
+		return nil
+	}
+	return referrers(mc)
 }
 
 // closureReads reports whether the closure mc makes reads the variable
