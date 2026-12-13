@@ -84,17 +84,17 @@ func diagnosticsAt(instr ssa.Instruction, i int, src source) []analysis.Diagnost
 	if !ok {
 		return nil
 	}
-	results := extracts(value)
+	results := extracts(value, tuple.Len())
 	last := tuple.Len() - 1
 	lhs := src.Assigned[instr.Pos()]
-	status, ok := results[last]
-	if !ok || isBlank(lhs, last) {
+	status := results[last]
+	if status == nil || isBlank(lhs, last) {
 		return nil
 	}
 	f := newFailure(instr, i, isError, describedAt(src, instr.Pos()), statusName(lhs, last, isError), src.Returned[instr.Pos()], status)
 	var out []analysis.Diagnostic
-	for index, result := range results {
-		if index != last {
+	for index, result := range results[:last] {
+		if result != nil {
 			out = append(out, f.valueReads(result, resultName(lhs, index, f.Described), map[*ssa.Phi]bool{})...)
 		}
 	}
@@ -126,10 +126,10 @@ func failingStatus(instr ssa.Instruction) (bool, bool) {
 	}
 }
 
-// extracts returns the results taken out of the tuple v, by index. A result
-// assigned to _ has none.
-func extracts(v ssa.Value) map[int]*ssa.Extract {
-	out := map[int]*ssa.Extract{}
+// extracts returns the results taken out of the tuple v, which has n, in
+// the order of the tuple, with nil for a result assigned to _.
+func extracts(v ssa.Value, n int) []*ssa.Extract {
+	out := make([]*ssa.Extract, n)
 	for _, r := range referrers(v) {
 		if e, ok := r.(*ssa.Extract); ok {
 			out[e.Index] = e

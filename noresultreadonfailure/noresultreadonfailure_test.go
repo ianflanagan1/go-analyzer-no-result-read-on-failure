@@ -1,6 +1,8 @@
 package noresultreadonfailure_test
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
@@ -112,4 +114,18 @@ func TestReturningAWholeCallWithResultsBesideItsErrorOrOkIsReported(t *testing.T
 // would read as a want expectation, as runtime's and time's do.
 func TestTheStandardLibrarysOwnCodeIsNotReported(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), noresultreadonfailure.NewAnalyzer(), "flag", "strconv")
+}
+
+func TestTheReportsForSeveralResultsOfOneCallComeInTheOrderOfTheResults(t *testing.T) {
+	results := analysistest.Run(t, analysistest.TestData(), noresultreadonfailure.NewAnalyzer(), "example.com/order")
+	var names []string
+	for _, result := range results {
+		for _, d := range result.Action.Diagnostics {
+			name, _, _ := strings.Cut(d.Message, " ")
+			names = append(names, name)
+		}
+	}
+	if !slices.Equal(names, []string{"first", "second"}) {
+		t.Errorf("reports name %v, want [first second]", names)
+	}
 }

@@ -32,3 +32,6 @@ type Store struct{}
 
 // Get returns a Thing, or an error.
 func (Store) Get() (Thing, error) { return Thing{}, errors.New("not found") }
+
+// Pair returns two Things, or an error.
+func Pair() (Thing, Thing, error) { return Thing{}, Thing{}, errors.New("not found") }
